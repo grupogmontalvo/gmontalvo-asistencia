@@ -492,9 +492,12 @@ export default function AdminPage() {
     }
     return { sc, emp, site, record, color, bg, statusLabel }
   })
-  const scheduledEmpIds = new Set(todaySchedules.map(s => s.employee_id))
-  // FIX BUG 1: unscheduledAtt también resuelve nombres usando allEmps
-  const unscheduledAtt  = todayAtt.filter(r => !scheduledEmpIds.has(r.employee_id))
+  // Sucursal donde cada quien tenía turno hoy, para detectar a quien checó en otra.
+  const sucursalDelTurno = new Map(todaySchedules.map(s => [s.employee_id, s.site_id]))
+  // Aparece en el bloque de la sucursal donde REALMENTE checó: quien no tiene
+  // turno hoy, y también quien lo tiene en otra sucursal. Antes este segundo
+  // caso era invisible para la sucursal en la que estaba trabajando.
+  const unscheduledAtt  = todayAtt.filter(r => sucursalDelTurno.get(r.employee_id) !== r.site_id)
   const sitesWorking = new Set([
     ...dashRows.filter(r => r.record && !r.record.check_out).map(r => r.sc.site_id),
     ...unscheduledAtt.filter(r => !r.check_out).map(r => r.site_id)
@@ -1890,6 +1893,8 @@ function UnifiedDashboard({ sites, allEmps, att, todayAtt, schedules, todaySched
   const [viewMode, setViewMode] = useState('list')     // 'list' | 'grid'
   const [salesPeriod, setSalesPeriod] = useState('today') // 'today' | 'week' | 'month'
   const [salesInfoOpen, setSalesInfoOpen] = useState(false)
+  // Sucursal donde cada quien tenía turno hoy, para señalar a quien checó en otra.
+  const sucursalDelTurno = new Map(todaySchedules.map(s => [s.employee_id, s.site_id]))
 
   const now = new Date()
   const weekStartStr = (() => { const d = new Date(now); const day = d.getDay(); d.setDate(d.getDate() - (day === 0 ? 6 : day - 1)); return d.toLocaleDateString('en-CA', { timeZone: 'America/Cancun' }) })()
@@ -2203,7 +2208,11 @@ function UnifiedDashboard({ sites, allEmps, att, todayAtt, schedules, todaySched
                     <th key={h} style={{ textAlign: 'left', fontSize: 9, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.6px', color: '#94a3b8', padding: '8px 16px', borderBottom: '1px solid #e2e8f0' }}>{h}</th>
                   ))}</tr></thead>
                   <tbody>
-                    {siteRows.map(({ sc, emp, record, color, bg, statusLabel }) => (
+                    {siteRows.map(({ sc, emp, record, color, bg, statusLabel }) => {
+                      // Checó en otra sucursal: su entrada no cuenta como presencia aquí.
+                      const otraSucursal = record && record.site_id !== sc.site_id
+                        ? sites.find(s => s.id === record.site_id) : null
+                      return (
                       <tr key={sc.id} style={{ borderBottom: '1px solid rgba(226,232,240,.3)' }}>
                         <td style={{ padding: '10px 16px' }}>
                           <button onClick={() => setEmpPage(emp)} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit' }}>
@@ -2212,14 +2221,26 @@ function UnifiedDashboard({ sites, allEmps, att, todayAtt, schedules, todaySched
                           </button>
                         </td>
                         <td style={{ padding: '10px 16px', fontSize: 11, fontFamily: "'JetBrains Mono'", color: '#64748b' }}>{sc.start_time?.slice(0,5)} – {sc.end_time?.slice(0,5)}</td>
-                        <td style={{ padding: '10px 16px', fontSize: 11, fontFamily: "'JetBrains Mono'" }}>{record?.check_in ? fmtTime(record.check_in, site.timezone) : '–'}</td>
+                        <td style={{ padding: '10px 16px', fontSize: 11, fontFamily: "'JetBrains Mono'" }}>
+                          {record?.check_in ? fmtTime(record.check_in, site.timezone) : '–'}
+                          {otraSucursal && (
+                            <div style={{ fontSize: 9, color: '#f59e0b', fontFamily: 'inherit', fontWeight: 600, marginTop: 2, whiteSpace: 'normal', lineHeight: 1.3 }}
+                                 title={'Registró su entrada en ' + otraSucursal.name + ', no en esta sucursal'}>
+                              📍 en {otraSucursal.name}
+                            </div>
+                          )}
+                        </td>
                         <td style={{ padding: '10px 16px', fontSize: 11, fontFamily: "'JetBrains Mono'" }}>{record?.check_out ? fmtTime(record.check_out, site.timezone) : '–'}</td>
                         <td style={{ padding: '10px 16px', fontSize: 11, fontFamily: "'JetBrains Mono'", color: record?.sales_amount > 0 ? '#10b981' : '#94a3b8' }}>{record?.sales_amount > 0 ? '$'+Number(record.sales_amount).toLocaleString('es-MX') : '–'}</td>
                         <td style={{ padding: '10px 16px' }}><span style={{ padding: '3px 10px', borderRadius: 5, fontSize: 10, fontWeight: 600, color, background: bg }}>{statusLabel}</span></td>
                       </tr>
-                    ))}
+                      )
+                    })}
                     {siteUnscheduled.map(r => {
                       const emp = allEmps.find(e => e.id === r.employee_id)
+                      // Si tenía turno hoy, es porque lo tenía en otra sucursal y vino a esta.
+                      const turnoEnOtra = sucursalDelTurno.has(r.employee_id)
+                        ? sites.find(s => s.id === sucursalDelTurno.get(r.employee_id)) : null
                       const color = r.check_out ? '#3b82f6' : (r.lunch_start && !r.lunch_end) ? '#f59e0b' : (r.break_start && !r.break_end) ? '#3b82f6' : '#10b981'
                       const bg = r.check_out ? 'rgba(59,130,246,.12)' : (r.lunch_start && !r.lunch_end) ? 'rgba(245,158,11,.12)' : (r.break_start && !r.break_end) ? 'rgba(59,130,246,.12)' : 'rgba(16,185,129,.12)'
                       const label = r.check_out ? 'Completó turno' : (r.lunch_start && !r.lunch_end) ? 'En comida' : (r.break_start && !r.break_end) ? 'En descanso' : 'Activo'
@@ -2231,7 +2252,10 @@ function UnifiedDashboard({ sites, allEmps, att, todayAtt, schedules, todaySched
                               <div style={{ fontSize: 10, color: '#94a3b8' }}>{emp?.role}</div>
                             </button>
                           </td>
-                          <td style={{ padding: '10px 16px', fontSize: 10, color: '#94a3b8', fontStyle: 'italic' }}>Sin horario</td>
+                          <td style={{ padding: '10px 16px', fontSize: 10, color: turnoEnOtra ? '#f59e0b' : '#94a3b8', fontStyle: turnoEnOtra ? 'normal' : 'italic', whiteSpace: 'normal', lineHeight: 1.3 }}
+                              title={turnoEnOtra ? 'Su turno de hoy es en ' + turnoEnOtra.name : 'No tiene turno asignado hoy'}>
+                            {turnoEnOtra ? <><span style={{ fontWeight: 600 }}>↪ Turno en</span><br />{turnoEnOtra.name}</> : 'Sin horario'}
+                          </td>
                           <td style={{ padding: '10px 16px', fontSize: 11, fontFamily: "'JetBrains Mono'" }}>{fmtTime(r.check_in, site.timezone)}</td>
                           <td style={{ padding: '10px 16px', fontSize: 11, fontFamily: "'JetBrains Mono'" }}>{r.check_out ? fmtTime(r.check_out, site.timezone) : '–'}</td>
                           <td style={{ padding: '10px 16px', fontSize: 11, fontFamily: "'JetBrains Mono'", color: r.sales_amount > 0 ? '#10b981' : '#94a3b8' }}>{r.sales_amount > 0 ? '$'+Number(r.sales_amount).toLocaleString('es-MX') : '–'}</td>
