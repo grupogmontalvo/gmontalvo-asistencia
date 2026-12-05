@@ -1145,12 +1145,12 @@ const ALL_COLS = [
   { key: 'date', label: 'Fecha' }, { key: 'site', label: 'Sucursal' }, { key: 'checkin', label: 'Entrada' },
   { key: 'checkout', label: 'Salida' }, { key: 'hours', label: 'Horas' }, { key: 'time_out', label: 'T. Fuera' },
   { key: 'sales', label: 'Venta' }, { key: 'photo_in', label: 'Foto In' }, { key: 'photo_out', label: 'Foto Out' },
-  { key: 'gps', label: 'GPS' }, { key: 'status', label: 'Estado' },
+  { key: 'gps', label: 'GPS entrada' }, { key: 'gps_out', label: 'GPS salida' }, { key: 'status', label: 'Estado' },
 ]
 function EmpSidePanel({ emp, att, sites, onClose, onRefresh, fullPage }) {
   const [from, setFrom] = useState('')
   const [to,   setTo]   = useState('')
-  const [visibleCols, setVisibleCols] = useState(['date','site','checkin','checkout','hours','time_out','sales','photo_in','photo_out','gps','status'])
+  const [visibleCols, setVisibleCols] = useState(['date','site','checkin','checkout','hours','time_out','sales','photo_in','photo_out','gps','gps_out','status'])
   const [showColPicker, setShowColPicker] = useState(false)
   const [editingSale, setEditingSale] = useState(null)
   const [saleErr, setSaleErr] = useState('')
@@ -1266,6 +1266,14 @@ function EmpSidePanel({ emp, att, sites, onClose, onRefresh, fullPage }) {
                 : r.gps_warn === 'timeout' ? 'GPS sin señal (timeout)'
                 : r.gps_warn === 'unavailable' ? 'GPS sin señal'
                 : null
+              // Ubicación al cerrar el turno: se mide de nuevo al guardar la salida.
+              const gpsOutLabel = r.gps_lat_out && r.gps_lng_out ? `${r.gps_distance_m_out??'?'}m` : '–'
+              const gpsOutLink  = r.gps_lat_out && r.gps_lng_out ? `https://maps.google.com/?q=${r.gps_lat_out},${r.gps_lng_out}` : null
+              const gpsOutWarnLabel = r.gps_warn_out === 'far' ? 'Fuera de geocerca'
+                : r.gps_warn_out === 'permission' ? 'Permiso negado'
+                : r.gps_warn_out === 'timeout' ? 'GPS sin señal (timeout)'
+                : r.gps_warn_out === 'unavailable' ? 'GPS sin señal'
+                : null
               const isEditing = editingSale?.id === r.id
               return (
                 <tr key={r.id} style={{ borderBottom: '1px solid rgba(226,232,240,.3)' }}>
@@ -1298,6 +1306,11 @@ function EmpSidePanel({ emp, att, sites, onClose, onRefresh, fullPage }) {
                   {visibleCols.includes('gps')       && <td style={{ padding: '8px 14px', fontSize: 11, whiteSpace: 'nowrap' }}>
                     {gpsWarnLabel ? <span title={gpsWarnLabel} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#f59e0b', fontWeight: 600 }}>⚠ {gpsWarnLabel}{gpsLink?<a href={gpsLink} target='_blank' rel='noopener noreferrer' style={{ color: '#f59e0b', textDecoration: 'none', fontFamily: "'JetBrains Mono'", marginLeft: 4 }}>({gpsLabel}↗)</a>:null}</span>
                       : gpsLink ? <a href={gpsLink} target='_blank' rel='noopener noreferrer' style={{ color:'#3b82f6',textDecoration:'none',fontFamily:"'JetBrains Mono'" }}>{gpsLabel} ↗</a>
+                      : <span style={{ color:'#94a3b8' }}>–</span>}
+                  </td>}
+                  {visibleCols.includes('gps_out')   && <td style={{ padding: '8px 14px', fontSize: 11, whiteSpace: 'nowrap' }}>
+                    {gpsOutWarnLabel ? <span title={gpsOutWarnLabel} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: r.gps_warn_out === 'far' ? '#ef4444' : '#f59e0b', fontWeight: 600 }}>⚠ {gpsOutWarnLabel}{gpsOutLink?<a href={gpsOutLink} target='_blank' rel='noopener noreferrer' style={{ color: 'inherit', textDecoration: 'none', fontFamily: "'JetBrains Mono'", marginLeft: 4 }}>({gpsOutLabel}↗)</a>:null}</span>
+                      : gpsOutLink ? <a href={gpsOutLink} target='_blank' rel='noopener noreferrer' style={{ color:'#3b82f6',textDecoration:'none',fontFamily:"'JetBrains Mono'" }}>{gpsOutLabel} ↗</a>
                       : <span style={{ color:'#94a3b8' }}>–</span>}
                   </td>}
                   {visibleCols.includes('status')    && <td style={{ padding: '8px 14px' }}>{r.status?<span style={{ padding:'2px 8px',borderRadius:4,fontSize:10,fontWeight:600,color:stClr[r.status]||'#64748b',background:stBg[r.status]||'rgba(136,146,168,.1)',whiteSpace:'nowrap' }}>{stLbl[r.status]||r.status}</span>:<span style={{ fontSize:10,color:'#94a3b8' }}>–</span>}</td>}
@@ -4363,6 +4376,13 @@ function AttendanceTable({ filteredAtt, allEmps, sites, adminUser, adminUsers, o
               const tz = site?.timezone || 'America/Cancun'
               const isEditing = editing?.id === r.id
               const wasCorrected = !!r.sales_corrected_by
+              // Aviso de ubicación al cerrar el turno. 'far' es el caso que importa:
+              // confirmó la salida lejos de la sucursal.
+              const avisoSalida = r.gps_warn_out === 'far' ? { txt: 'Fuera de la sucursal', det: r.gps_distance_m_out != null ? `a ${r.gps_distance_m_out} m` : '', fuerte: true }
+                : r.gps_warn_out === 'permission' ? { txt: 'Sin permiso de ubicación', det: '', fuerte: false }
+                : (r.gps_warn_out === 'timeout' || r.gps_warn_out === 'unavailable') ? { txt: 'Sin señal de ubicación', det: '', fuerte: false }
+                : null
+              const mapaSalida = r.gps_lat_out && r.gps_lng_out ? `https://maps.google.com/?q=${r.gps_lat_out},${r.gps_lng_out}` : null
               return (
                 <tr key={r.id} style={{ borderBottom: '1px solid rgba(226,232,240,.3)', background: isEditing ? 'rgba(59,130,246,.04)' : 'transparent' }}>
                   <td style={tdS}>{fmtDate(r.date)}</td>
@@ -4373,7 +4393,17 @@ function AttendanceTable({ filteredAtt, allEmps, sites, adminUser, adminUsers, o
                   </td>
                   <td style={{ ...tdS, fontFamily: 'inherit', color: '#64748b' }}>{site?.name || '?'}</td>
                   <td style={tdS}>{fmtTime(r.check_in, tz)}</td>
-                  <td style={tdS}>{fmtTime(r.check_out, tz)}</td>
+                  <td style={tdS}>
+                    {fmtTime(r.check_out, tz)}
+                    {avisoSalida && (
+                      <div style={{ fontSize: 9, fontFamily: 'inherit', fontWeight: 600, marginTop: 2, lineHeight: 1.3, whiteSpace: 'normal', color: avisoSalida.fuerte ? '#ef4444' : '#f59e0b' }}
+                           title={'Al registrar la salida: ' + avisoSalida.txt + (avisoSalida.det ? ' (' + avisoSalida.det + ')' : '')}>
+                        ⚠ {avisoSalida.txt}
+                        {avisoSalida.det && mapaSalida && <> <a href={mapaSalida} target='_blank' rel='noopener noreferrer' style={{ color: 'inherit' }}>{avisoSalida.det} ↗</a></>}
+                        {avisoSalida.det && !mapaSalida && ' ' + avisoSalida.det}
+                      </div>
+                    )}
+                  </td>
                   <td style={tdS}>{fmtHours(r.hours_worked)}</td>
                   <td style={{ ...tdS, padding: '4px 8px', minWidth: 100 }}>
                     {isEditing ? (
@@ -4461,8 +4491,12 @@ const DETAIL_COLS = [
   { id: 'sales_corrected', label: 'Corregido por', default: false },
   { id: 'sales_note', label: 'Nota de corrección', default: false },
   { id: 'status', label: 'Estado', default: true },
-  { id: 'gps_distance', label: 'Distancia GPS (m)', default: false },
-  { id: 'gps_coords', label: 'Coordenadas GPS', default: false },
+  { id: 'gps_distance', label: 'Distancia GPS entrada (m)', default: false },
+  { id: 'gps_coords', label: 'Coordenadas GPS entrada', default: false },
+  { id: 'gps_warn', label: 'Aviso GPS entrada', default: false },
+  { id: 'gps_distance_out', label: 'Distancia GPS salida (m)', default: false },
+  { id: 'gps_coords_out', label: 'Coordenadas GPS salida', default: false },
+  { id: 'gps_warn_out', label: 'Aviso GPS salida', default: false },
 ]
 
 function ExportModal({ att, allEmps, sites, schedules, goals, adminUsers, histDesde, onNeedRange, cargando, onClose, setToast }) {
@@ -4557,6 +4591,9 @@ function ExportModal({ att, allEmps, sites, schedules, goals, adminUsers, histDe
         gps_distance: { h: 'Distancia GPS (m)', v: r => r.gps_distance_m != null ? r.gps_distance_m : '' },
         gps_coords: { h: 'Latitud', v: r => r.gps_lat || '', h2: 'Longitud', v2: r => r.gps_lng || '' },
         gps_warn: { h: 'Aviso GPS', v: r => r.gps_warn === 'far' ? 'Fuera de geocerca' : r.gps_warn === 'permission' ? 'Permiso negado' : r.gps_warn === 'timeout' ? 'GPS timeout' : r.gps_warn === 'unavailable' ? 'GPS sin señal' : '' },
+        gps_distance_out: { h: 'Distancia GPS salida (m)', v: r => r.gps_distance_m_out != null ? r.gps_distance_m_out : '' },
+        gps_coords_out: { h: 'Latitud salida', v: r => r.gps_lat_out || '', h2: 'Longitud salida', v2: r => r.gps_lng_out || '' },
+        gps_warn_out: { h: 'Aviso GPS salida', v: r => r.gps_warn_out === 'far' ? 'Fuera de geocerca' : r.gps_warn_out === 'permission' ? 'Permiso negado' : r.gps_warn_out === 'timeout' ? 'GPS timeout' : r.gps_warn_out === 'unavailable' ? 'GPS sin señal' : '' },
       }
       cols.forEach(c => {
         const d = colDefs[c]
