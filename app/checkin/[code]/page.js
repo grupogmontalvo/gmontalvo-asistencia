@@ -301,7 +301,7 @@ function DemoBanner() {
   )
 }
 
-function CameraModal({ onCapture, onClose, title = '📸 Foto de entrada' }) {
+function CameraModal({ onCapture, onClose, title = '📸 Foto de entrada', camaraComprobada = false }) {
   const videoRef  = useRef(null)
   const canvasRef = useRef(null)
   const streamRef = useRef(null)
@@ -350,6 +350,17 @@ function CameraModal({ onCapture, onClose, title = '📸 Foto de entrada' }) {
     }).catch(() => setErr('No se pudo reiniciar la cámara.'))
   }
 
+  // Vuelve a pedir la cámara tras un fallo, sin recargar la pantalla.
+  function retryCamera() {
+    setErr(''); setCamReady(false)
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })
+      .then(stream => {
+        streamRef.current = stream
+        if (videoRef.current) { videoRef.current.srcObject = stream; videoRef.current.onloadedmetadata = () => setCamReady(true) }
+      })
+      .catch(() => setErr('Seguimos sin poder acceder a la cámara. Verifica los permisos del navegador.'))
+  }
+
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.92)', zIndex: 400, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
       <div style={{ width: '100%', maxWidth: 380, background: '#1a2035', border: '1px solid #1e2a45', borderRadius: 18, overflow: 'hidden' }}>
@@ -361,8 +372,20 @@ function CameraModal({ onCapture, onClose, title = '📸 Foto de entrada' }) {
           {err ? (
             <div style={{ background: 'rgba(239,68,68,.12)', border: '1px solid rgba(239,68,68,.25)', borderRadius: 10, padding: 16, textAlign: 'center', fontSize: 13, color: '#ef4444', marginBottom: 14 }}>
               {err}
+              {/* Si este equipo ya subió fotos hace poco, la cámara sí le sirve:
+                  se le pide reintentar en vez de ofrecerle saltarse la foto. */}
               <div style={{ marginTop: 12 }}>
-                <button onClick={() => onCapture(null)} style={{ padding: '10px 20px', borderRadius: 8, border: 'none', background: '#3b82f6', color: '#fff', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: "'DM Sans', sans-serif" }}>Continuar sin foto</button>
+                {camaraComprobada ? (
+                  <>
+                    <div style={{ fontSize: 12, color: '#f59e0b', lineHeight: 1.5, marginBottom: 12 }}>
+                      Este dispositivo ya tomó fotos esta semana, así que la foto es obligatoria.
+                      Revisa que otra app no esté usando la cámara y que el permiso esté activo.
+                    </div>
+                    <button onClick={retryCamera} style={{ padding: '10px 20px', borderRadius: 8, border: 'none', background: '#10b981', color: '#fff', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: "'DM Sans', sans-serif" }}>Reintentar cámara</button>
+                  </>
+                ) : (
+                  <button onClick={() => onCapture(null)} style={{ padding: '10px 20px', borderRadius: 8, border: 'none', background: '#3b82f6', color: '#fff', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: "'DM Sans', sans-serif" }}>Continuar sin foto</button>
+                )}
               </div>
             </div>
           ) : preview ? (
@@ -495,6 +518,9 @@ export default function CheckinPage({ params }) {
   const isDemo = isDemoSite(site)
   const [emp, setEmp]                 = useState(null)
   const [step, setStep]               = useState('loading')
+  // Este equipo ya logró subir fotos hace poco: entonces sí puede, y no se le
+  // ofrece el atajo de continuar sin foto.
+  const [camaraComprobada, setCamaraComprobada] = useState(false)
   const [email, setEmail]             = useState('')
   const [emailErr, setEmailErr]       = useState('')
   const [gps, setGps]                 = useState({ status: 'idle' })
@@ -540,6 +566,7 @@ export default function CheckinPage({ params }) {
     })
     if (!data) return
     setSchedule(data.horario || null)
+    setCamaraComprobada(!!data.camara_comprobada)
     setWeeklyGoal(parseFloat(data.meta_semanal) || 0)
     setThisWeekSales(parseFloat(data.ventas_semana) || 0)
     setLastWeekSales(parseFloat(data.ventas_semana_pasada) || 0)
@@ -840,6 +867,30 @@ export default function CheckinPage({ params }) {
 
   const pendingCheckoutPhotoRef = useRef(null)
 
+  // Mide la ubicación en el momento y la compara con la sucursal. Nunca falla:
+  // si no se puede obtener, lo deja anotado para que el admin lo vea.
+  function ubicacionAhora() {
+    return new Promise(resolve => {
+      const sinGpsEnSitio = !site?.lat || site.lat === 0
+      if (sinGpsEnSitio || !navigator.geolocation) {
+        resolve({ lat: null, lng: null, dist: null, warn: sinGpsEnSitio ? null : 'unavailable' })
+        return
+      }
+      let resuelto = false
+      const terminar = (v) => { if (!resuelto) { resuelto = true; resolve(v) } }
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          const lat = pos.coords.latitude, lng = pos.coords.longitude
+          const dist = Math.round(haversine(lat, lng, site.lat, site.lng))
+          terminar({ lat, lng, dist, warn: dist > site.radius_m ? 'far' : null })
+        },
+        err => terminar({ lat: null, lng: null, dist: null, warn: err?.code === 1 ? 'permission' : 'unavailable' }),
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+      )
+      setTimeout(() => terminar({ lat: null, lng: null, dist: null, warn: 'timeout' }), 9000)
+    })
+  }
+
   async function finishCheckout(salesAmount, photoBlob) {
     setShowSalesModal(false)
     if (!todayRecord) { setCheckoutErr('Error: no se encontró el registro de entrada. Contacta a tu administrador.'); return }
@@ -851,6 +902,11 @@ export default function CheckinPage({ params }) {
     pendingCheckoutPhotoRef.current = null
     const photoUrlOut = await uploadPhoto(blob, 'out')
 
+    // Se vuelve a medir la ubicación aquí, en el instante de guardar. Antes solo
+    // se miraba al tocar "Check Out" y el dato se perdía: entre abrir el flujo y
+    // confirmar pueden pasar minutos y haberse movido de lugar.
+    const gpsSalida = await ubicacionAhora()
+
     // La hora de salida y las horas trabajadas las calcula el servidor.
     const { data: updatedRecord, error } = isDemoSite(site)
       ? { data: { ...todayRecord, check_out: new Date().toISOString(), hours_worked: 0, ...(salesAmount !== null ? { sales_amount: salesAmount } : {}) }, error: null }
@@ -858,6 +914,10 @@ export default function CheckinPage({ params }) {
           p_attendance_id: todayRecord.id,
           p_sales_amount: salesAmount,
           p_photo_url_out: photoUrlOut || null,
+          p_gps_lat: gpsSalida.lat,
+          p_gps_lng: gpsSalida.lng,
+          p_gps_distance_m: gpsSalida.dist,
+          p_gps_warn: gpsSalida.warn,
         }).single()
 
     if (error) {
@@ -1169,8 +1229,8 @@ export default function CheckinPage({ params }) {
 
   return (
     <div style={S.page}>
-      {showCamera === 'in'  && <CameraModal title='📸 Foto de entrada' onCapture={doCheckinWithPhoto} onClose={() => setShowCamera(null)} />}
-      {showCamera === 'out' && <CameraModal title='📸 Foto de salida'  onCapture={handleCheckoutPhoto} onClose={() => setShowCamera(null)} />}
+      {showCamera === 'in'  && <CameraModal title='📸 Foto de entrada' camaraComprobada={camaraComprobada} onCapture={doCheckinWithPhoto} onClose={() => setShowCamera(null)} />}
+      {showCamera === 'out' && <CameraModal title='📸 Foto de salida'  camaraComprobada={camaraComprobada} onCapture={handleCheckoutPhoto} onClose={() => setShowCamera(null)} />}
 
       {confirmAction && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.8)', zIndex: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 16px', backdropFilter: 'blur(6px)' }}>
